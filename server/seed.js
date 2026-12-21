@@ -20,27 +20,31 @@ async function seed() {
     const adminUsername = process.env.ADMIN_USERNAME || 'Aniruddha';
     const adminPassword = process.env.ADMIN_PASSWORD || 'Aniruddha@2006';
     const saltRounds = 12;
-    console.log(`[Seed] Using admin username: "${adminUsername}"`);
+    console.log(`[Seed] Ensuring admin user "${adminUsername}" exists.`);
 
-    const passwordHash = await bcrypt.hash(adminPassword, saltRounds);
-
-    // Check if admin exists
-    const existing = db.prepare('SELECT id FROM admin_users WHERE username = ?').get(adminUsername);
+    const existing = await db.get('SELECT id FROM admin_users WHERE username = ?', [adminUsername]);
     if (existing) {
-      db.prepare('UPDATE admin_users SET password_hash = ? WHERE username = ?').run(passwordHash, adminUsername);
-      console.log(`[Seed] Admin user "${adminUsername}" password updated.`);
+      // Only overwrite password hash when ADMIN_PASSWORD is explicitly provided in environment
+      if (process.env.ADMIN_PASSWORD) {
+        const passwordHash = await bcrypt.hash(adminPassword, saltRounds);
+        await db.run('UPDATE admin_users SET password_hash = ? WHERE username = ?', [passwordHash, adminUsername]);
+        console.log(`[Seed] Admin user "${adminUsername}" password synced from environment.`);
+      } else {
+        console.log(`[Seed] Admin user "${adminUsername}" already exists, keeping current password.`);
+      }
     } else {
-      db.prepare('INSERT INTO admin_users (username, password_hash) VALUES (?, ?)').run(adminUsername, passwordHash);
+      const passwordHash = await bcrypt.hash(adminPassword, saltRounds);
+      await db.run('INSERT INTO admin_users (username, password_hash) VALUES (?, ?)', [adminUsername, passwordHash]);
       console.log(`[Seed] Admin user "${adminUsername}" created.`);
     }
 
-    // 2. Profile data seeding (upsert)
-    const profileExists = db.prepare('SELECT id FROM profile WHERE id = 1').get();
+    // 2. Profile data seeding (only if table is empty — never overwrites user edits)
+    const profileExists = await db.get('SELECT id FROM profile LIMIT 1');
     if (!profileExists) {
-      db.prepare(`
-        INSERT INTO profile (id, name, title, subtitle, intro, about_text, about_academic, about_interests, about_goals, about_areas, profile_image, github_url, linkedin_url, email, resume_path)
-        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', '')
-      `).run(
+      await db.run(`
+        INSERT INTO profile (name, title, subtitle, intro, about_text, about_academic, about_interests, about_goals, about_areas, profile_image, github_url, linkedin_url, email, resume_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', '')
+      `, [
         '[Your Name]',
         'Computer Science Student',
         'Aspiring Software Developer',
@@ -50,15 +54,15 @@ async function seed() {
         'Keenly interested in full-stack web development, intelligent systems, cloud services, and IoT device integration.',
         'Aspiring to contribute to high-impact software projects, collaborate with exceptional engineering teams, and continuously evolve as a versatile software engineer.',
         'Full-Stack Development, Cloud Computing, System Design, REST APIs, Database Optimization'
-      );
+      ]);
       console.log('[Seed] Default profile data seeded successfully.');
     } else {
       console.log('[Seed] Profile data already exists, skipping.');
     }
 
-    // 3. Skills seeding (if skills table is empty)
-    const skillsCount = db.prepare('SELECT COUNT(*) as count FROM skills').get();
-    if (skillsCount.count === 0) {
+    // 3. Skills seeding (only if skills table is empty)
+    const skillsCount = await db.get('SELECT COUNT(*) as count FROM skills');
+    if (Number(skillsCount.count) === 0) {
       const defaultSkills = [
         { name: 'C', category: 'Programming Languages', icon: 'fas fa-copyright', sort_order: 1 },
         { name: 'C++', category: 'Programming Languages', icon: 'fas fa-code', sort_order: 2 },
@@ -74,8 +78,9 @@ async function seed() {
       ];
 
       for (const skill of defaultSkills) {
-        db.prepare('INSERT INTO skills (name, category, icon, sort_order) VALUES (?, ?, ?, ?)').run(
-          skill.name, skill.category, skill.icon, skill.sort_order
+        await db.run(
+          'INSERT INTO skills (name, category, icon, sort_order) VALUES (?, ?, ?, ?)',
+          [skill.name, skill.category, skill.icon, skill.sort_order]
         );
       }
       console.log(`[Seed] Seeded ${defaultSkills.length} default skills.`);
@@ -83,9 +88,9 @@ async function seed() {
       console.log('[Seed] Skills table already contains data, skipping seed.');
     }
 
-    // 4. Projects seeding (if projects table is empty)
-    const projectsCount = db.prepare('SELECT COUNT(*) as count FROM projects').get();
-    if (projectsCount.count === 0) {
+    // 4. Projects seeding (only if projects table is empty)
+    const projectsCount = await db.get('SELECT COUNT(*) as count FROM projects');
+    if (Number(projectsCount.count) === 0) {
       const defaultProjects = [
         {
           title: 'SmartCity 360',
@@ -111,29 +116,31 @@ async function seed() {
       ];
 
       for (const proj of defaultProjects) {
-        db.prepare(
-          'INSERT INTO projects (title, description, image, technologies, features, github_url, demo_url, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        ).run(proj.title, proj.description, '', proj.technologies, proj.features, '', '', proj.sort_order);
+        await db.run(
+          'INSERT INTO projects (title, description, image, technologies, features, github_url, demo_url, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [proj.title, proj.description, '', proj.technologies, proj.features, '', '', proj.sort_order]
+        );
       }
       console.log(`[Seed] Seeded ${defaultProjects.length} default projects.`);
     } else {
       console.log('[Seed] Projects table already contains data, skipping seed.');
     }
 
-    // 5. Education seeding (if education table is empty)
-    const educationCount = db.prepare('SELECT COUNT(*) as count FROM education').get();
-    if (educationCount.count === 0) {
-      db.prepare(
-        'INSERT INTO education (college, degree, branch, university, academic_year, semester, achievements, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(
-        'Department of Computer Science & Engineering',
-        'Bachelor of Technology / Bachelor of Engineering',
-        'Computer Science and Engineering',
-        'State Technological University',
-        '2022 - 2026',
-        '6th Semester',
-        'Maintained excellent academic standing; Active participant in technical symposiums and hackathons; Developed multiple full-stack academic projects.',
-        1
+    // 5. Education seeding (only if education table is empty)
+    const educationCount = await db.get('SELECT COUNT(*) as count FROM education');
+    if (Number(educationCount.count) === 0) {
+      await db.run(
+        'INSERT INTO education (college, degree, branch, university, academic_year, semester, achievements, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          'Department of Computer Science & Engineering',
+          'Bachelor of Technology / Bachelor of Engineering',
+          'Computer Science and Engineering',
+          'State Technological University',
+          '2022 - 2026',
+          '6th Semester',
+          'Maintained excellent academic standing; Active participant in technical symposiums and hackathons; Developed multiple full-stack academic projects.',
+          1
+        ]
       );
       console.log('[Seed] Default education entry seeded successfully.');
     } else {
@@ -143,12 +150,19 @@ async function seed() {
     console.log('\n✅ Database seeding completed successfully!\n');
   } catch (error) {
     console.error('Database seeding failed:', error);
-    process.exit(1);
+    if (require.main === module) {
+      process.exit(1);
+    }
+    throw error;
   }
 }
 
 if (require.main === module) {
-  seed();
+  const db = require('./database');
+  seed()
+    .then(() => db.close())
+    .then(() => process.exit(0))
+    .catch(() => process.exit(1));
 }
 
 module.exports = seed;

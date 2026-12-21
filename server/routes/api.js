@@ -3,14 +3,12 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 
-const dbModule = require('../database');
-// dbModule is our Database wrapper instance; use it directly (NOT dbModule.db which is the raw sql.js object)
-const db = dbModule;
+const db = require('../database');
 
 // GET /profile - return first row from profile table
-router.get('/profile', (req, res) => {
+router.get('/profile', async (req, res) => {
   try {
-    const profile = db.prepare('SELECT * FROM profile LIMIT 1').get();
+    const profile = await db.get('SELECT * FROM profile ORDER BY id ASC LIMIT 1');
     if (!profile) {
       return res.status(404).json({ message: 'Profile not found' });
     }
@@ -21,9 +19,9 @@ router.get('/profile', (req, res) => {
 });
 
 // GET /skills - return all skills ordered by sort_order. Group by category in JS before returning.
-router.get('/skills', (req, res) => {
+router.get('/skills', async (req, res) => {
   try {
-    const skills = db.prepare('SELECT * FROM skills ORDER BY sort_order ASC, id ASC').all();
+    const skills = await db.all('SELECT * FROM skills ORDER BY sort_order ASC, id ASC');
     const groupedSkills = skills.reduce((acc, skill) => {
       const category = skill.category || 'Other';
       if (!acc[category]) {
@@ -39,9 +37,9 @@ router.get('/skills', (req, res) => {
 });
 
 // GET /projects - return all projects ordered by sort_order
-router.get('/projects', (req, res) => {
+router.get('/projects', async (req, res) => {
   try {
-    const projects = db.prepare('SELECT * FROM projects ORDER BY sort_order ASC, id ASC').all();
+    const projects = await db.all('SELECT * FROM projects ORDER BY sort_order ASC, id ASC');
     res.json(projects);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -49,9 +47,9 @@ router.get('/projects', (req, res) => {
 });
 
 // GET /education - return all education entries ordered by sort_order
-router.get('/education', (req, res) => {
+router.get('/education', async (req, res) => {
   try {
-    const education = db.prepare('SELECT * FROM education ORDER BY sort_order ASC, id ASC').all();
+    const education = await db.all('SELECT * FROM education ORDER BY sort_order ASC, id ASC');
     res.json(education);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -59,21 +57,33 @@ router.get('/education', (req, res) => {
 });
 
 // GET /certificates - return all certificates ordered by sort_order
-router.get('/certificates', (req, res) => {
+router.get('/certificates', async (req, res) => {
   try {
-    const certificates = db.prepare('SELECT * FROM certificates ORDER BY sort_order ASC, id ASC').all();
+    const certificates = await db.all('SELECT * FROM certificates ORDER BY sort_order ASC, id ASC');
     res.json(certificates);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// GET /resume/download - read resume_path from profile, send that file. If no resume, return 404 with message.
-router.get('/resume/download', (req, res) => {
+// GET /resume/download - read resume_path from profile, send that file.
+router.get('/resume/download', async (req, res) => {
   try {
-    const profile = db.prepare('SELECT resume_path FROM profile LIMIT 1').get();
+    const profile = await db.get('SELECT resume_path FROM profile ORDER BY id ASC LIMIT 1');
     if (!profile || !profile.resume_path) {
       return res.status(404).json({ message: 'Resume not found' });
+    }
+
+    if (db.isPostgres) {
+      const fileRecord = await db.getUploadedFile(profile.resume_path);
+      if (!fileRecord) {
+        return res.status(404).json({ message: 'Resume file not found on server' });
+      }
+      const downloadName = 'Resume' + (path.extname(profile.resume_path) || '.pdf');
+      res.setHeader('Content-Type', fileRecord.mime_type || 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      res.setHeader('Content-Length', fileRecord.data.length);
+      return res.send(fileRecord.data);
     }
 
     const cleanPath = profile.resume_path.startsWith('/') ? profile.resume_path.slice(1) : profile.resume_path;
@@ -90,8 +100,8 @@ router.get('/resume/download', (req, res) => {
   }
 });
 
-// POST /contact - validate name, email, subject, message (all required, validate email with regex). Insert into contact_messages. Return success message.
-router.post('/contact', (req, res) => {
+// POST /contact - validate name, email, subject, message. Insert into contact_messages.
+router.post('/contact', async (req, res) => {
   try {
     const { name, email, subject, message } = req.body;
 
@@ -113,11 +123,11 @@ router.post('/contact', (req, res) => {
       return res.status(400).json({ error: 'Please provide a valid email address' });
     }
 
-    const stmt = db.prepare(`
-      INSERT INTO contact_messages (name, email, subject, message, created_at, is_read)
-      VALUES (?, ?, ?, ?, datetime('now'), 0)
-    `);
-    const result = stmt.run(name.trim(), email.trim(), subject.trim(), message.trim());
+    const result = await db.run(
+      `INSERT INTO contact_messages (name, email, subject, message, created_at, is_read)
+       VALUES (?, ?, ?, ?, datetime('now'), 0)`,
+      [name.trim(), email.trim(), subject.trim(), message.trim()]
+    );
 
     res.status(201).json({
       success: true,

@@ -2,13 +2,37 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
+const db = require('../database');
+
+const MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf'
+};
+
+const getMimeType = (file) => {
+  if (file.mimetype && file.mimetype !== 'application/octet-stream') {
+    return file.mimetype;
+  }
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+};
 
 /**
- * Storage factory function that returns a multer.diskStorage engine
- * for a specific subfolder inside public/uploads.
- * Ensures the destination directory exists before writing files.
+ * Storage factory:
+ * - When PostgreSQL is active (DATABASE_URL set), use memoryStorage so we can persist
+ *   the file bytes in the `uploaded_files` database table (survives Render restarts).
+ * - In local SQLite mode, write files to disk under public/uploads/<subfolder>.
  */
 const createStorage = (subfolder) => {
+  if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim()) {
+    return multer.memoryStorage();
+  }
+
   return multer.diskStorage({
     destination: (req, file, cb) => {
       const uploadDir = path.join(__dirname, '../../public/uploads', subfolder);
@@ -22,6 +46,23 @@ const createStorage = (subfolder) => {
       cb(null, `${uuidv4()}${ext}`);
     }
   });
+};
+
+/**
+ * Persist an uploaded file and return its public URL path (e.g. /uploads/profile/<uuid>.png).
+ */
+const persistUploadedFile = async (subfolder, file) => {
+  if (!file) return null;
+
+  if (db.isPostgres || file.buffer) {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const filename = `${uuidv4()}${ext}`;
+    const publicPath = `/uploads/${subfolder}/${filename}`;
+    await db.saveUploadedFile(publicPath, getMimeType(file), file.buffer);
+    return publicPath;
+  }
+
+  return `/uploads/${subfolder}/${file.filename}`;
 };
 
 /**
@@ -95,6 +136,7 @@ module.exports = {
   projectUpload,
   certificateUpload,
   resumeUpload,
+  persistUploadedFile,
   createStorage,
   imageFilter,
   certFilter,
